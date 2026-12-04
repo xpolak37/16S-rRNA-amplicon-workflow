@@ -40,14 +40,21 @@ taxonomy_string <- apply(asv_tax_df, 1, function(x) {
     x <- x[x != "unassigned"]
     paste(paste0(prefixes[1:length(x)], x), collapse = ";")
 })
-# Get minimum confidence per ASV
-confidence_df <- sapply(tax_info, function(x) min(x$confidence))
+
+# Collapse bootstrap confidences into a semicolon-separated string,
+# keeping only the ranks that appear in the taxonomy string
+confidence_string <- sapply(seq_len(nrow(asv_tax_df)), function(i) {
+    tax  <- unlist(asv_tax_df[i, ])
+    boot <- tax_info$boot[i, ]
+    keep <- !is.na(tax) & tax != "unassigned"
+    paste(boot[keep], collapse = ";")
+})
 
 # Build final dataframe
 asv_tax_conf_df <- data.frame(
     SeqID      = if (denoising_tool == "unoise") names(dna) else as.character(dna),
     Taxonomy   = taxonomy_string,
-    Confidence = confidence_df,
+    Confidence = confidence_string,
     stringsAsFactors = FALSE
 )
 
