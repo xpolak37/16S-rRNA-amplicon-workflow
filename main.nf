@@ -42,8 +42,7 @@ include { FASTQ_SYNC }                      from './modules/hostile.nf'
 include { RENAME_SAMPLES } from './modules/rename_samples.nf'
 include { DADA2_PAIRED }                       from './modules/dada2'
 include { DADA2_SINGLE }                       from './modules/dada2'
-include { MERGING_READS }               from './modules/se_preprocessing.nf'
-include { ORIENTING_READS }               from './modules/se_preprocessing.nf'
+include { MERGING_READS; ORIENTING_READS; SPLIT_ORIENT_SE } from './modules/se_preprocessing.nf'
 include { QIIME_IMPORT; QIIME_DEBLUR }  from './modules/deblur.nf'
 include { VSEARCH_UNOISE3 }             from './modules/unoise.nf'
 include { SEQTK_SUBSAMPLE }             from './modules/seqtk_subsample'
@@ -277,17 +276,22 @@ workflow {
     // Orienting (only for tools that can have oriented reads)
     def needs_orienting = ['deblur', 'unoise']
 
-    if (workflowsToRun.asv_tools.any { it in needs_merging }) {
+    if (workflowsToRun.asv_tools.any { it in needs_orienting }) {
         orienting_db=file(params.classifiers_dir + "/silva_nr99_v138.2_orienting.udb")
         ORIENTING_READS(MERGING_READS.out.reads,orienting_db)
     }
 
-    // DADA2 SINGLE
+    // DADA2 SINGLE — split merged reads by orientation, trim primers,
+    // denoise fwd and rev separately (separate error models), merge ASV tables in R
     if ('dada2_single' in workflowsToRun.asv_tools) {
-        dada2_input_single = MERGING_READS.out.reads
-        .map { sample_id, reads -> reads }
-        .collect()
-        
+        orienting_db_se = file(params.classifiers_dir + "/silva_nr99_v138.2_orienting.udb")
+        SPLIT_ORIENT_SE(MERGING_READS.out.reads, orienting_db_se)
+
+        dada2_input_single = SPLIT_ORIENT_SE.out.reads
+            .map { sample_id, fwd, rev -> [fwd, rev] }
+            .flatten()
+            .collect()
+
         DADA2_SINGLE(dada2_input_single)
     }
 
