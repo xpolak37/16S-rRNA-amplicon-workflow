@@ -39,7 +39,7 @@ run_one_orientation <- function(fns, tag) {
     message("[", tag, "] no input files - skipping")
     return(NULL)
   }
-  sids <- sub(paste0("_", tag, "\\.fastq\\.gz$"), "", basename(fns))
+  sids <- sub(paste0("_", tag, "\\.fastq$"), "", basename(fns))
   filt <- file.path("filtered", paste0(sids, "_", tag, "_filt.fastq.gz"))
   names(filt) <- sids
 
@@ -55,9 +55,12 @@ run_one_orientation <- function(fns, tag) {
   if (!any(ok)) return(list(seqtab = NULL, out = out, denoised = NULL))
   filt <- filt[ok]
 
-  err <- learnErrors(filt, multithread = nproc, nbases = 1e9)
-  dd  <- dada(filt, err = err, multithread = nproc)
-  if (inherits(dd, "dada")) dd <- setNames(list(dd), names(filt))
+  err <- learnErrors(filt, multithread = nproc, nbases = 1e9, qualityType = "FastqQuality")
+  dd <- lapply(filt, function(f) {
+    drp <- derepFastq(f, qualityType = "FastqQuality")   # encoding set here
+    dada(drp, err = err, multithread = nproc, verbose = FALSE)
+  })
+  names(dd) <- names(filt)
 
   list(seqtab = makeSequenceTable(dd), out = out, denoised = sapply(dd, getN))
 }

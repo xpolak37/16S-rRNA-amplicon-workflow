@@ -49,8 +49,8 @@ process DADA2_SINGLE {
     
     script:
     """
-    fwd_files=\$(ls *_fwd.trim.fastq.gz 2>/dev/null | sort | tr '\\n' ' ')
-    rev_files=\$(ls *_rev.trim.fastq.gz 2>/dev/null | sort | tr '\\n' ' ')
+    fwd_files=\$(ls *_fwd.fastq 2>/dev/null | sort | tr '\\n' ' ')
+    rev_files=\$(ls *_rev.fastq 2>/dev/null | sort | tr '\\n' ' ')
 
     Rscript ${projectDir}/bin/dada2_single.R \\
         --input_fwd \${fwd_files} \\
