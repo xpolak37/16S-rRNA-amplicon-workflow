@@ -40,7 +40,7 @@ process DADA2_SINGLE {
     publishDir "${params.outdir}/dada2_SE", mode: 'copy'
     
     input:
-    path(reads)
+    path('*')
     
     output:
     path "asv_table.tsv", emit: asv_table
@@ -49,8 +49,12 @@ process DADA2_SINGLE {
     
     script:
     """
+    fwd_files=\$(ls *_fwd.fastq 2>/dev/null | sort | tr '\\n' ' ')
+    rev_files=\$(ls *_rev.fastq 2>/dev/null | sort | tr '\\n' ' ')
+
     Rscript ${projectDir}/bin/dada2_single.R \\
-        --input ${reads} \\
+        --input_fwd \${fwd_files} \\
+        --input_rev \${rev_files} \\
         --nproc ${task.cpus} \\
         --truncQ ${params.single_truncQ} \\
         --truncLen ${params.truncLen} \\

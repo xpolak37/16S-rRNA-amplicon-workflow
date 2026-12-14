@@ -19,59 +19,63 @@ rget_args_multi <- function(args, flag) {
   while (end <= length(args) && !startsWith(args[end], "--")) {
     end <- end + 1
   }
+  if (end == start) return(NULL)
   args[start:(end - 1)]
 }
 
-input   <- rget_args_multi(args, "--input")
+input_fwd <- rget_args_multi(args, "--input_fwd")
+input_rev <- rget_args_multi(args, "--input_rev")
 nproc       <- as.integer(get_arg(args, "--nproc",        "1"))
 truncQ      <- as.integer(get_arg(args, "--truncQ",       "2"))
 truncLen <- as.integer(get_arg(args, "--truncLen",  "400"))
 maxEE    <- as.double(get_arg(args,  "--maxEE",     "2"))
 
-# samples
-fnFs <- input
+getN <- function(x) sum(getUniques(x))
+dir.create("filtered", showWarnings = FALSE)
 
-sample.names <- sub("-mergedpairs.fastq.gz", "", basename(fnFs))
+# ── DADA2 for one orientation group (own error model) ─────────────────────────
+run_one_orientation <- function(fns, tag) {
+  if (is.null(fns) || length(fns) == 0) {
+    message("[", tag, "] no input files - skipping")
+    return(NULL)
+  }
+  sids <- sub(paste0("_", tag, "\\.fastq$"), "", basename(fns))
+  filt <- file.path("filtered", paste0(sids, "_", tag, "_filt.fastq.gz"))
+  names(filt) <- sids
 
-# filtering
-filtFs <- file.path("filtered", paste0(sample.names, "_F_filt.fastq.gz"))
+  out <- filterAndTrim(fns, filt, truncLen = truncLen,
+                       maxN = 0, maxEE = maxEE, 
+                       truncQ = truncQ, rm.phix = TRUE,
+                       compress = TRUE, multithread = nproc)
+  rownames(out) <- sids
 
-names(filtFs) <- sample.names
-  
-# filtering function
-out <- filterAndTrim(fnFs, filtFs, truncLen = truncLen, maxN=0, maxEE=maxEE, truncQ=truncQ, rm.phix=TRUE,
-                     compress=TRUE, multithread=nproc)
+  ok <- file.exists(filt)
+  if (!all(ok)) message("[", tag, "] dropping ", sum(!ok), " sample(s) with zero reads: ",
+                        paste(sids[!ok], collapse = ", "))
+  if (!any(ok)) return(list(seqtab = NULL, out = out, denoised = NULL))
+  filt <- filt[ok]
 
-# drop samples that produced zero filtered reads (no output file written)
-keep <- file.exists(filtFs)
-if (!all(keep)) {
-    dropped <- names(filtFs)[!keep]
-    message("Dropping ", length(dropped), " sample(s) with zero reads after filtering: ",
-            paste(dropped, collapse=", "))
-    filtFs <- filtFs[keep]
-    sample.names <- sample.names[keep]
-    out <- out[keep, , drop=FALSE]
+  err <- learnErrors(filt, multithread = nproc, nbases = 1e9, qualityType = "FastqQuality")
+  dd <- lapply(filt, function(f) {
+    drp <- derepFastq(f, qualityType = "FastqQuality")   # encoding set here
+    dada(drp, err = err, multithread = nproc, verbose = FALSE)
+  })
+  names(dd) <- names(filt)
+
+  list(seqtab = makeSequenceTable(dd), out = out, denoised = sapply(dd, getN))
 }
 
-# errors
-errF <- learnErrors(filtFs, multithread=nproc,nbases=1e9)
-    
-# dada
-dadaFs <- dada(filtFs, err=errF,multithread=nproc)
-# dada() returns a bare dada-class (not a list) when there is only one sample;
-# wrap it so downstream list-assuming code works consistently
-if (inherits(dadaFs, "dada")) {
-    dadaFs <- setNames(list(dadaFs), sample.names)
-}
+fwd <- run_one_orientation(input_fwd, "fwd")
+rev <- run_one_orientation(input_rev, "rev")
 
-# seqtab
-seqtab <- makeSequenceTable(dadaFs)
-    
-# chimeras
-seqtab.nochim <- removeBimeraDenovo(seqtab, method="consensus", multithread=nproc, verbose=FALSE)
+# ── Merge fwd + rev tables (rev reads were already flipped by vsearch --orient,
+#    so ASVs are in the same orientation; identical ASVs are summed per sample) ─
+tabs <- Filter(Negate(is.null), list(fwd$seqtab, rev$seqtab))
+if (length(tabs) == 0) stop("No reads survived filtering in either orientation.")
+seqtab <- if (length(tabs) == 1) tabs[[1]] else mergeSequenceTables(tables = tabs, repeats = "sum")
 
-# TO DO - ORIENTING - MERGING
-
+# chimeras (on the merged table)
+seqtab.nochim <- removeBimeraDenovo(seqtab, method = "consensus", multithread = nproc, verbose = FALSE)
 
 # saving the ASV table
 final_seqtab <- as.data.frame(t(seqtab.nochim))
@@ -81,14 +85,22 @@ final_seqtab <- cbind(
 )
 write.table(final_seqtab, file="asv_table.tsv",sep="\t",quote=FALSE,row.names=FALSE) 
 
-# tracking reads through the pipeline
-getN <- function(x) sum(getUniques(x))
-final_track <- cbind(out, sapply(dadaFs, getN), rowSums(seqtab.nochim))
-colnames(final_track) <- c("input", "filtered", "denoisedF", "nonchim")
-rownames(final_track) <- sample.names 
-final_track <- cbind(
-  SampleID = rownames(final_track),
-  final_track
+# tracking reads through the pipeline (fwd + rev summed, split shown for QC)
+all_ids <- union(rownames(fwd$out), rownames(rev$out))
+pick <- function(x, ids) {
+  if (is.null(x)) return(rep(0, length(ids)))
+  v <- x[ids]; v[is.na(v)] <- 0; as.numeric(v)
+}
+col <- function(o, cn) if (is.null(o$out)) NULL else o$out[, cn]
+
+final_track <- data.frame(
+  SampleID  = all_ids,
+  input_fwd = pick(col(fwd, "reads.in"), all_ids),
+  input_rev = pick(col(rev, "reads.in"), all_ids),
+  filtered  = pick(col(fwd, "reads.out"), all_ids) + pick(col(rev, "reads.out"), all_ids),
+  denoised  = pick(fwd$denoised, all_ids) + pick(rev$denoised, all_ids),
+  nonchim   = pick(rowSums(seqtab.nochim), all_ids),
+  stringsAsFactors = FALSE
 )
 
 # saving results - track control, taxonomy and abundances
